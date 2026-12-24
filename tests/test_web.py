@@ -104,13 +104,19 @@ def test_https_proxy(client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(config, "PUBLIC_HOST", host)
     headers = {"Host": host, "X-Remote-User": "admin"}
     assert client.get("/", headers={"Host": host}).status_code == 403
-    assert client.get("/", headers=headers).status_code == 200
+    page = client.get("/", headers=headers)
+    assert page.status_code == 200
+    assert b"Web application" in page.data and b"Desktop app" not in page.data
+    assert f"https://{host}/" in page.get_data(as_text=True)
     assert client.get("/", headers={**headers, "Host": HOST}).status_code == 403
     headers.update({"Origin": "https://" + host, "X-Requested-With": "i2y"})
     for origin in ("http://" + host, "https://evil.invalid"):
         assert client.post("/api/disconnect", headers={**headers, "Origin": origin}).status_code == 403
     assert client.post("/api/disconnect", headers=headers).status_code == 200
     config.CLIENT_SECRET_FILE.write_bytes(CLIENT.replace(b"installed", b"web"))
+    rejected = client.post("/api/client-secret", headers=headers,
+                           data={"file": (BytesIO(CLIENT), "desktop.json")})
+    assert rejected.status_code == 400 and "Web application" in rejected.json["error"]
     response = client.get("/oauth/start", headers=headers)
     assert response.status_code == 302
     assert parse_qs(urlsplit(response.location).query)["redirect_uri"] == ["https://" + host + "/"]

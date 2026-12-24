@@ -52,7 +52,13 @@
                             <li>افتح صفحة <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer"><bdi>YouTube Data API v3</bdi></a> واضغط <bdi>Enable</bdi>. تأكّد أن مشروعك هو المحدّد أعلى الصفحة.</li>
                             <li>افتح <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener noreferrer"><bdi>Google Auth Platform</bdi></a> واضغط <bdi>Get started</bdi>. اكتب اسم التطبيق وبريدك، واختر <bdi>External</bdi>، ثم أكمل الإنشاء.</li>
                             <li>من صفحة <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer"><bdi>Audience</bdi></a> اضغط <bdi>Add users</bdi> تحت <bdi>Test users</bdi> وأضف بريد حساب جوجل نفسه.</li>
-                            <li>من صفحة <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer"><bdi>Clients</bdi></a> اضغط <bdi>Create client</bdi>، واختر النوع <bdi>Desktop app</bdi>، ثم اضغط <bdi>Create</bdi>.</li>
+                            <li>من صفحة <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer"><bdi>Clients</bdi></a> اضغط <bdi>Create client</bdi>،
+                                {% if web_redirect %}
+                                واختر <bdi>Web application</bdi>. ضمن <bdi>Authorized redirect URIs</bdi> أضف <bdi dir="ltr">{{ web_redirect }}</bdi> مع الشرطة الأخيرة،
+                                {% else %}
+                                واختر <bdi>Desktop app</bdi>،
+                                {% endif %}
+                                ثم اضغط <bdi>Create</bdi>.</li>
                             <li>في النافذة التي تظهر اضغط <bdi>Download JSON</bdi> <strong>قبل إغلاقها</strong>، لأن جوجل لا تعرض السر مرة أخرى.</li>
                             <li>ارجع إلى هنا واختر الملف، ثم اضغط «ربط يوتيوب» واختر حسابك وقناتك ووافق على الصلاحيات. إذا ظهر تنبيه بأن جوجل لم تتحقق من التطبيق فاضغط <bdi>Continue</bdi>، فهو تطبيقك أنت.</li>
                         </ol>

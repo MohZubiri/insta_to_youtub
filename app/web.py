@@ -179,7 +179,8 @@ def create_app(start_worker: bool = True) -> Flask:
     @app.get("/")
     def index() -> str | Response:
         if not ({"code", "state"} <= request.args.keys() or "error" in request.args):
-            return render_template("index.html")
+            return render_template("index.html", web_redirect=config.browser_origin() + "/"
+                                   if config.PUBLIC_HOST else None)
         with queue.control:
             try:
                 require_idle()

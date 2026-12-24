@@ -86,6 +86,11 @@ def validate_client_secret(text: str) -> dict[str, dict[str, str]]:
             if isinstance(client, dict) and all(
                 isinstance(client.get(k), str) and client[k].strip() for k in keys
             ):
+                if config.PUBLIC_HOST and kind != "web":
+                    raise YouTubeAuthError(
+                        "اختر ملف Web application من Google Cloud وسجّل عنوان العودة "
+                        + config.browser_origin() + "/"
+                    )
                 # Never send a code or secret to endpoints supplied in the uploaded file.
                 return {kind: {
                     "client_id": client["client_id"],
@@ -105,8 +110,6 @@ def _flow(**kwargs: str) -> Flow:
     # Only the browser's loopback callback uses plain HTTP.
     if not config.PUBLIC_HOST:
         os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
-    elif "web" not in client:
-        raise YouTubeAuthError("ارفع ملف عميل جوجل من نوع Web application لاستخدام الدومين.")
     return Flow.from_client_config(
         client, scopes=SCOPES, redirect_uri=config.browser_origin() + "/", **kwargs
     )
