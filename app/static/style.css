@@ -189,7 +189,8 @@ summary::-webkit-details-marker { display: none; }
 input[type="file"] { position: absolute; inset: 0; width: 100%; opacity: 0; }
 fieldset { gap: 17px; margin-top: 18px; }
 fieldset label { font-size: .93rem; font-weight: 600; }
-input[type="text"], select {
+input[type="text"], input[type="time"], input[type="number"], select {
+    min-width: 0;
     width: 100%;
     background: var(--surface);
     font-weight: 400;
@@ -200,6 +201,13 @@ input[type="text"], select {
 }
 input::placeholder { color: var(--muted); }
 .selectors { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 10px; }
+.plan { padding: 12px; background: var(--tint); border-radius: 10px; }
+.plan summary { color: var(--accent); font-weight: 600; display: list-item; }
+.plan .selectors { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 12px 0; }
+.plan p, #plan-summary { font-size: .86rem; color: var(--muted); }
+#plan-summary { margin-top: -10px; }
+#daily { padding: 9px 12px; margin-top: 10px; background: var(--tint); border-radius: 8px; }
+#countdown { color: var(--accent); font-size: 1.4rem; font-variant-numeric: tabular-nums; }
 select { font-size: .91rem; padding-inline: 7px; }
 .check { display: flex; align-items: start; gap: 10px; font-weight: 400; }
 input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 4px 0 0; }
@@ -244,7 +252,11 @@ progress::-moz-progress-bar { background: var(--accent); }
 #current progress { height: 5px; }
 #offline, #job-info, #notice { border-inline-start: 4px solid var(--accent); }
 #offline { position: sticky; top: 8px; z-index: 1; }
-#filters { margin-top: 10px; display: flex; border-bottom: 1px solid var(--border); }
+#filters { margin-top: 10px; display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+#publication-summary { margin-top: 10px; }
+li .publication { color: var(--muted); margin-top: 8px; font-size: .88rem; }
+.publication[data-state="public"] { color: var(--accent); }
+.publication:is([data-state="blocked"], [data-state="rejected"], [data-state="restricted"], [data-state="review"]) { color: light-dark(#a33126, #ffad9e); }
 #filters button {
     border: none;
     border-bottom: 3px solid transparent;

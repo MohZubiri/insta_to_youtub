@@ -122,6 +122,25 @@ def test_https_proxy(client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> No
     assert parse_qs(urlsplit(response.location).query)["redirect_uri"] == ["https://" + host + "/"]
 
 
+def test_check_legacy_upload(client: FlaskClient) -> None:
+    db.set_setting("channel_id", "UC1")
+    db.create_job("ig", "UC1", "name", "@name", "all", "public", False)
+    db.insert_videos("UC1", "ig", [dict(media_id="1", shortcode="x", caption="", taken_at="")])
+    db.update_video(1, status="done", youtube_id="abc")
+    db.update_job(state="finished")
+    url = "/api/videos/1/check"
+    assert client.post(url).status_code == 403
+    assert client.post(url, headers=HEADERS).status_code == 200
+    assert client.post(url, headers=HEADERS).status_code == 409
+    assert db.next_video() is None
+    row = client.get("/api/videos?status=review").json["videos"][0]
+    assert row["publication"] == "queued" and row["youtube_id"] == "abc"
+    assert "file_path" not in row and "resumable_uri" not in row
+    db.create_job("other", "UC1", "name", "@name", "all", "public", False)
+    db.save_check(1, "private", "", None)
+    assert client.post(url, headers=HEADERS).status_code == 409
+
+
 def test_loopback_and_no_origin(client: FlaskClient) -> None:
     host = f"127.0.0.1:{config.PORT}"
     assert client.get("/", headers={"Host": host}).status_code == 200
@@ -185,6 +204,20 @@ def test_complete_oauth_and_disconnect(client: FlaskClient, monkeypatch: pytest.
 def test_invalid_start(ready: FlaskClient, options: dict) -> None:
     assert start(ready, **options).status_code == 400
     assert db.get_job() is None
+
+
+def test_plan_validation_and_persistence(ready: FlaskClient) -> None:
+    plan = dict(limit=3, minutes=90, start="18:00", end="02:00")
+    for invalid in (None, {}, {**plan, "limit": True}, {**plan, "minutes": 0},
+                    {**plan, "start": "24:00"}, {**plan, "end": "11:60"}):
+        assert start(ready, schedule=invalid).status_code == 400
+    assert start(ready, schedule=plan).status_code == 200
+    db.init_db()
+    job = ready.get("/api/status").json["job"]
+    assert job["schedule"] == plan and job["uploads_today"] == job["uploads_24h"] == 0
+    db.update_job(state="paused", resume_at="2099-01-01T00:00:00+00:00")
+    assert ready.post("/api/pause", headers=HEADERS).status_code == 200
+    assert db.get_job()["resume_at"] is None
 
 
 def test_channel_mismatch_blocks_start(ready: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:

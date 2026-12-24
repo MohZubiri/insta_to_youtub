@@ -4,7 +4,7 @@ from io import BytesIO
 from flask import Flask, Request, Response, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
-from . import config, db, instagram, worker, youtube
+from . import config, db, instagram, schedule, worker, youtube
 
 MAX_FILE_SIZE = 1024 * 1024
 
@@ -75,6 +75,9 @@ def _start_job() -> None:
     select_all = data.get("select_all", True)
     if not isinstance(select_all, bool):
         raise ApiError("حدّد طريقة النقل.")
+    plan = data.get("schedule", schedule.DEFAULT)
+    if not schedule.valid(plan):
+        raise ApiError("تحقّق من عدد الفيديوهات والفاصل بالدقائق وساعات الرفع.")
     profile, channel_url = data.get("instagram_url"), data.get("channel_url")
     if not isinstance(profile, str) or not isinstance(channel_url, str):
         raise ApiError("أدخل رابط حساب إنستجرام ورابط قناة يوتيوب.")
@@ -85,7 +88,7 @@ def _start_job() -> None:
     # Never persist arbitrary query parameters from a pasted link.
     canonical_url = "https://www.youtube.com/channel/" + channel["id"]
     db.create_job(username, channel["id"], channel["title"], canonical_url, source, privacy,
-                  kids, select_all)
+                  kids, select_all, plan)
 
 
 def _transfer_ids() -> list[int] | None:
@@ -187,6 +190,7 @@ def create_app(start_worker: bool = True) -> Flask:
                 code = "" if "error" in request.args else request.args.get("code", "")
                 youtube.complete_oauth(code, request.args.get("state", ""))
                 _save_channel(youtube.my_channel())
+                queue.wake.set()
                 message = "تم ربط قناة يوتيوب."
             except ApiError as error:
                 db.pop_setting("oauth_pending")
@@ -285,7 +289,8 @@ def create_app(start_worker: bool = True) -> Flask:
     @app.post("/api/pause")
     def pause() -> Response:
         with queue.control:
-            if _require_job()["state"] not in worker.ACTIVE:
+            job = _require_job()
+            if job["state"] not in worker.ACTIVE and not job["resume_at"]:
                 raise ApiError("لا توجد مهمة نشطة لإيقافها.", 409)
             queue.pause()
             return jsonify(message="تم طلب الإيقاف المؤقت.")
@@ -308,6 +313,18 @@ def create_app(start_worker: bool = True) -> Flask:
                 worker.resume(job)
             queue.wake.set()
             return jsonify(message="بدأ الفحص مجددًا." if rescan else "استؤنفت المهمة.")
+
+    @app.post("/api/videos/<int:video_id>/check")
+    def check_publication(video_id: int) -> Response:
+        with queue.control:
+            job = _require_job()
+            if db.get_setting("channel_id") != job["channel_id"]:
+                raise ApiError(worker.CHANNEL_CHANGED, 409)
+            if video_id >= 2**63 or not db.request_check(video_id):
+                raise ApiError("الفيديو غير متاح للفحص أو يجري فحصه بالفعل.", 409)
+            if job["state"] not in worker.ACTIVE:
+                queue.wake.set()
+            return jsonify(message="أُضيف الفيديو لفحص النشر دون إعادة رفعه.")
 
     @app.post("/api/retry-failed")
     @app.post("/api/videos/<int:video_id>/retry")

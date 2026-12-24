@@ -120,10 +120,29 @@
                         </div>
                         <label>طريقة النقل
                             <select name="select_all">
-                                <option value="false">أختار الفيديوهات بعد الفحص</option>
                                 <option value="true">نقل كل الفيديوهات تلقائيًا</option>
+                                <option value="false">أختار الفيديوهات بعد الفحص</option>
                             </select>
                         </label>
+                        <details class="plan" id="plan">
+                            <summary>جدولة الرفع تلقائيًا</summary>
+                            <div class="selectors">
+                                <label>الحد خلال ٢٤ ساعة
+                                    <input type="number" name="limit" min="1" max="100" required value="5">
+                                </label>
+                                <label>الفاصل بالدقائق
+                                    <input type="number" name="minutes" min="1" max="1440" required value="120">
+                                </label>
+                                <label>من الساعة
+                                    <input type="time" name="window_start" required value="09:00">
+                                </label>
+                                <label>إلى الساعة
+                                    <input type="time" name="window_end" required value="23:00">
+                                </label>
+                            </div>
+                            <p>بتوقيت الرياض. اختر نفس الوقت للبداية والنهاية للسماح بالرفع طوال اليوم.</p>
+                        </details>
+                        <p id="plan-summary"></p>
                         <label class="check">
                             <input type="checkbox" name="made_for_kids">
                             هذه الفيديوهات مخصّصة للأطفال
@@ -132,7 +151,7 @@
                             <input type="checkbox" name="confirmed" required>
                             أؤكد أنني أملك المحتوى أو لديّ إذن بإعادة نشره.
                         </label>
-                        <button id="start" class="primary" disabled>فحص الحساب</button>
+                        <button id="start" class="primary" disabled>بدء النقل</button>
                     </fieldset>
                     <p id="form-hint">أكمل إعداد الحسابات أولًا.</p>
                 </form>
@@ -145,8 +164,9 @@
                         <span class="badge" id="state" aria-live="polite">لم يبدأ</span>
                     </div>
                     <p id="account" hidden></p>
+                    <p id="daily" hidden></p>
                     <dl class="counts" aria-live="polite" aria-atomic="true">
-                        <div><dt>تم نقلها</dt><dd class="accent" id="done">0</dd></div>
+                        <div><dt>تم رفعها</dt><dd class="accent" id="done">0</dd></div>
                         <div><dt>حدثت بها مشكلة</dt><dd id="failed">0</dd></div>
                         <div><dt>المتبقية</dt><dd id="remaining">0</dd></div>
                         <div><dt>الإجمالي</dt><dd id="total">0</dd></div>
@@ -167,6 +187,7 @@
                     <div id="job-info" role="status" hidden>
                         <p id="reason"></p>
                         <p id="resume-at"></p>
+                        <strong id="countdown" dir="ltr" hidden></strong>
                     </div>
                     <div id="controls" class="actions" hidden>
                         <button id="pause">إيقاف مؤقت</button>
@@ -185,10 +206,12 @@
                         <h2 id="queue-title">قائمة الفيديوهات</h2>
                         <button class="compact" id="retry-failed" hidden>إعادة محاولة الكل</button>
                     </div>
+                    <p id="publication-summary" hidden></p>
                     <div id="filters" role="group" aria-label="تصفية الفيديوهات">
                         <button data-status="available" aria-pressed="false">للاختيار<span id="available-count"></span></button>
                         <button data-status="waiting" aria-pressed="true">الانتظار</button>
-                        <button data-status="done" aria-pressed="false">المنقولة</button>
+                        <button data-status="done" aria-pressed="false">المرفوعة</button>
+                        <button data-status="review" aria-pressed="false">المراجعة</button>
                         <button data-status="failed" aria-pressed="false">المتعثرة<span id="fail-count"></span></button>
                     </div>
                     <div id="selection" class="actions" hidden>

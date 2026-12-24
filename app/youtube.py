@@ -211,6 +211,52 @@ def my_channel() -> dict[str, str]:
     return _channel(mine=True)
 
 
+def publication(video_id: str, channel_id: str) -> tuple[str, str]:
+    """Read owner-visible metadata. No playback or Content ID verdict is implied."""
+    try:
+        with _service() as service:
+            data = service.videos().list(
+                part="snippet,status,processingDetails,contentDetails", id=video_id,
+                fields="items(id,snippet/channelId,status,processingDetails/processingStatus,"
+                       "contentDetails(duration,regionRestriction))",
+            ).execute()
+    except HttpError as error:
+        raise _http_error(error) from None
+    except RefreshError:
+        raise YouTubeAuthError(AUTH_MESSAGE) from None
+    except CONNECTION_ERRORS:
+        raise YouTubeConnectionError("تعذّر الاتصال بيوتيوب لفحص النشر.") from None
+
+    if not data.get("items"):
+        return "missing", "لم يُرجع يوتيوب بيانات الفيديو."
+    item = data["items"][0]
+    if item.get("id") != video_id or item.get("snippet", {}).get("channelId") != channel_id:
+        return "review", "تعذّر مطابقة الفيديو مع القناة."
+    status = item.get("status", {})
+    upload = status.get("uploadStatus")
+    processing = item.get("processingDetails", {}).get("processingStatus")
+    if upload == "rejected":
+        reason = status.get("rejectionReason")
+        return "rejected", "سبب الرفض: " + reason if reason else "راجع استوديو يوتيوب لمعرفة السبب."
+    if upload in ("failed", "deleted") or processing in ("failed", "terminated"):
+        return "rejected", "حُذف الفيديو أو تعذّرت معالجته في يوتيوب."
+    if upload == "uploaded" or processing == "processing":
+        return "processing", ""
+    if upload != "processed" or processing not in ("succeeded", None):
+        return "review", "تعذّر تأكيد اكتمال المعالجة."
+    privacy = status.get("privacyStatus")
+    if privacy in ("private", "unlisted"):
+        return privacy, ""
+    region = item.get("contentDetails", {}).get("regionRestriction", {})
+    if region.get("allowed") == []:
+        return "blocked", "محظور في جميع البلدان."
+    if "allowed" in region or region.get("blocked"):
+        return "restricted", "توجد قيود جغرافية على المشاهدة."
+    if privacy != "public" or processing != "succeeded" or not item.get("contentDetails", {}).get("duration"):
+        return "review", "لم يؤكّد يوتيوب النشر العام واكتمال المعالجة."
+    return "public", ""
+
+
 def parse_channel(url: str) -> dict[str, str]:
     invalid = "أدخل رابط قناة يوتيوب صحيحًا أو معرّفها الذي يبدأ بعلامة @."
     value = url.strip()

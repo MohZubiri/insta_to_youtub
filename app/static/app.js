@@ -6,16 +6,24 @@ const form = byId("transfer");
 const busyStates = ["running", "scanning"];
 const states = {
     scanning: "جارٍ الفحص", running: "جارٍ النقل", paused: "متوقف مؤقتًا",
-    finished: "اكتمل النقل", error: "توقّف بسبب خطأ",
+    finished: "انتهت قائمة النقل", error: "توقّف بسبب خطأ",
 };
 const stages = {
     pending: "في الانتظار", downloading: "جارٍ التنزيل", uploading: "جارٍ الرفع",
-    done: "تم النقل", failed: "تعذّر النقل",
+    done: "تم الرفع", failed: "تعذّر النقل",
+};
+const publications = {
+    unchecked: "لم يُفحص النشر", queued: "بانتظار فحص النشر", processing: "قيد المعالجة",
+    confirming: "عام · بانتظار تأكيد ثانٍ", public: "منشور للعامة بحسب يوتيوب",
+    private: "خاص", unlisted: "غير مدرج", rejected: "مرفوض أو فشلت المعالجة",
+    blocked: "محظور", restricted: "مشاهدة محدودة", review: "يحتاج إلى مراجعة",
+    missing: "غير متاح حاليًا", retrying: "تعذّر الفحص مؤقتًا",
 };
 const emptyList = {
     available: "لا توجد فيديوهات متاحة للاختيار.",
     waiting: "لا توجد فيديوهات في الانتظار.",
     done: "لم يُنقل أي فيديو بعد.",
+    review: "لا توجد فيديوهات بانتظار التأكيد أو المراجعة.",
     failed: "لا توجد فيديوهات متعثرة.",
 };
 
@@ -55,6 +63,27 @@ function updateStart() {
     setText("start", form.elements.select_all.value === "true" ? "بدء النقل" : "فحص الحساب");
 }
 
+function readPlan() {
+    const f = form.elements;
+    return {limit: f.limit.valueAsNumber, minutes: f.minutes.valueAsNumber,
+        start: f.window_start.value, end: f.window_end.value};
+}
+
+function showPlan() {
+    const plan = readPlan();
+    const hours = plan.start === plan.end ? "طوال اليوم" : `من ${plan.start} إلى ${plan.end} بتوقيت الرياض`;
+    setText("plan-summary", plan.limit && plan.minutes && plan.start && plan.end
+        ? `حتى ${plan.limit} خلال ٢٤ ساعة، بفاصل ${plan.minutes} دقيقة، ${hours}.` : "");
+}
+
+let resumeDeadline = null;
+function countdown() {
+    if (resumeDeadline === null) return;
+    const left = Math.max(0, Math.ceil((resumeDeadline - performance.now()) / 1000));
+    setText("countdown", [Math.floor(left / 3600), Math.floor(left / 60) % 60, left % 60]
+        .map(value => String(value).padStart(2, "0")).join(":"));
+}
+
 function renderSetup(setup, job) {
     const ready = setupReady(setup);
     if (!statusData || ready !== setupReady(statusData.setup)) {
@@ -84,13 +113,18 @@ function renderSetup(setup, job) {
     }
     if (job && !edited && (accountChanged || job.privacy !== lastJob?.privacy ||
         job.source !== lastJob?.source || job.made_for_kids !== lastJob?.made_for_kids ||
-        job.select_all !== lastJob?.select_all)) {
+        job.select_all !== lastJob?.select_all || JSON.stringify(job.schedule) !== JSON.stringify(lastJob?.schedule))) {
         form.elements.instagram_url.value = "https://www.instagram.com/" + job.instagram_username + "/";
         form.elements.channel_url.value = job.channel_url;
         form.elements.source.value = job.source;
         form.elements.privacy.value = job.privacy;
         form.elements.made_for_kids.checked = job.made_for_kids;
         form.elements.select_all.value = String(job.select_all);
+        form.elements.limit.value = job.schedule.limit;
+        form.elements.minutes.value = job.schedule.minutes;
+        form.elements.window_start.value = job.schedule.start;
+        form.elements.window_end.value = job.schedule.end;
+        showPlan();
         updateStart();
     }
     let hint = "";
@@ -158,10 +192,16 @@ function renderDashboard({job, current, counters, resume_at}) {
     if (waiting && !waitingForSelection) setFilter("available");
     waitingForSelection = waiting;
     document.querySelector(".workspace").classList.toggle("active", Boolean(job));
-    setText("state", waiting ? "بانتظار اختيارك" : states[job?.state] || "لم يبدأ");
+    setText("state", resume_at ? "انتظار تلقائي" : waiting ? "بانتظار اختيارك" : states[job?.state] || "لم يبدأ");
+    byId("daily").hidden = !job;
+    if (job) setText("daily", `رفعات القناة عبر التطبيق اليوم بتوقيت الرياض: ${number(job.uploads_today)} · آخر ٢٤ ساعة: ${number(job.uploads_24h)} من ${number(job.schedule.limit)}`);
     byId("account").hidden = !job;
     if (job) setText("account", `من \u2066@${job.instagram_username}\u2069 إلى \u2068${job.channel_title}\u2069`);
     for (const id of ["done", "failed", "remaining", "total"]) setText(id, number(counters[id]));
+    byId("publication-summary").hidden = !counters.done;
+    if (counters.done) {
+        setText("publication-summary", `عام بحسب يوتيوب: ${number(job.published)} · للفحص والمراجعة: ${number(counters.done - job.published)}`);
+    }
     const completed = counters.done + counters.failed;
     const progress = counters.total ? Math.floor(completed * 100 / counters.total) : 0;
     setText("overview", job?.state === "scanning"
@@ -182,8 +222,12 @@ function renderDashboard({job, current, counters, resume_at}) {
         ? "الاستئناف التلقائي بتوقيتك المحلي: " + new Date(resume_at).toLocaleString("ar-EG-u-nu-latn")
         : "");
     byId("controls").hidden = !job;
-    byId("pause").hidden = !active;
-    byId("resume").hidden = waiting || !["paused", "error"].includes(job?.state);
+    resumeDeadline = resume_at ? performance.now() + Date.parse(resume_at) - Date.parse(job.server_time) : null;
+    byId("countdown").hidden = !resume_at;
+    countdown();
+    byId("pause").hidden = !active && !resume_at;
+    setText("pause", resume_at ? "إيقاف الاستئناف التلقائي" : "إيقاف مؤقت");
+    byId("resume").hidden = Boolean(resume_at) || waiting || !["paused", "error"].includes(job?.state);
     byId("rescan").hidden = active;
     if (job?.state === "finished" && statusData?.job?.state !== "finished" && filter === "waiting") {
         setFilter(counters.failed ? "failed" : "done");
@@ -235,7 +279,24 @@ function videoItem(video) {
     links.className = "links";
     links.append(videoLink("إنستجرام", "https://www.instagram.com/p/" + encodeURIComponent(video.shortcode) + "/"));
     if (video.youtube_id) {
+        const badge = document.createElement("strong");
+        badge.className = "publication";
+        badge.dataset.state = video.publication;
+        badge.textContent = publications[video.publication] || publications.review;
+        li.append(badge);
+        const checked = video.checked_at ? "آخر فحص " + new Date(video.checked_at * 1000).toLocaleString("ar-EG") : "";
+        info.textContent = [video.taken_at.slice(0, 10), video.publication_note,
+            video.retained ? "النسخة محفوظة على الخادم" : "", checked,
+            video.checking ? "الفحص التلقائي مفعّل" : ""].filter(Boolean).join(" · ");
         links.append(videoLink("يوتيوب", "https://www.youtube.com/watch?v=" + encodeURIComponent(video.youtube_id)));
+        links.append(videoLink("استوديو يوتيوب", "https://studio.youtube.com/video/" + encodeURIComponent(video.youtube_id) + "/edit"));
+        if (!["queued", "confirming"].includes(video.publication)) {
+            const check = document.createElement("button");
+            check.className = "compact";
+            check.textContent = "فحص النشر";
+            check.addEventListener("click", () => post(`videos/${video.id}/check`));
+            links.append(check);
+        }
     }
     const remove = filter === "waiting" && video.status === "pending";
     if (remove || video.status === "failed") {
@@ -345,11 +406,18 @@ function setFilter(status) {
 }
 
 form.elements.select_all.addEventListener("change", updateStart);
+byId("plan").addEventListener("input", showPlan);
+showPlan();
+setInterval(countdown, 1000);
 form.addEventListener("input", event => {
     edited = true;
     event.target.setCustomValidity("");
 });
 form.addEventListener("invalid", event => {
+    if (byId("plan").contains(event.target)) {
+        byId("plan").open = true;
+        return;
+    }
     event.target.setCustomValidity(event.target.type === "checkbox"
         ? "أكّد حقك في إعادة نشر المحتوى قبل البدء."
         : "أدخل رابط الحساب أو القناة.");
@@ -363,6 +431,7 @@ form.addEventListener("submit", event => {
         privacy: fields.privacy.value,
         source: fields.source.value,
         select_all: fields.select_all.value === "true",
+        schedule: readPlan(),
         made_for_kids: fields.made_for_kids.checked,
         confirmed: fields.confirmed.checked,
     }));

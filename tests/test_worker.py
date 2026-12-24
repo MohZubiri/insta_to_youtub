@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app import config, db, instagram, worker, youtube
+from app import config, db, instagram, schedule, worker, youtube
 
 SESSION = "https://upload.invalid/session-id"
 Stop = Callable[[], bool]
@@ -66,9 +66,12 @@ class Transfers:
 @pytest.fixture
 def transfers(monkeypatch: pytest.MonkeyPatch) -> Transfers:
     fake = Transfers()
+    # Exercise transfers without waiting for a real upload window.
+    monkeypatch.setattr(schedule, "DEFAULT", dict(limit=100, minutes=0, start="00:00", end="00:00"))
     monkeypatch.setattr(instagram, "list_videos", fake.scan)
     monkeypatch.setattr(instagram, "download", fake.download)
     monkeypatch.setattr(youtube, "upload", fake.upload)
+    monkeypatch.setattr(youtube, "publication", lambda *args: ("private", ""))
     db.set_setting("channel_id", "UCtest")
     db.create_job("user", "UCtest", "قناة", "@test", "all", "private", True)
     return fake
@@ -79,6 +82,39 @@ def run_to_end(queue: worker.Worker) -> None:
         if queue.step() is None:
             break
     assert db.get_job()["state"] == "finished"
+
+
+def test_scheduled_batch_resumes_without_clicks(transfers, monkeypatch):
+    now = datetime(2026, 12, 24, 6, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(worker, "datetime", Clock)
+    monkeypatch.setattr(worker, "timestamp", lambda: now.timestamp())
+    plan = dict(limit=2, minutes=120, start="09:00", end="23:00")
+    db.create_job("user", "UCtest", "channel", "@test", "all", "private", True, plan=plan)
+    queue = worker.Worker()
+    queue.step()  # Scan.
+    queue.step()  # First upload.
+    assert queue.step() > 0
+    assert db.get_job()["resume_at"] == (now + timedelta(hours=2)).isoformat()
+    now += timedelta(minutes=119)
+    assert queue.step() > 0
+    assert transfers.events == ["scan", "get2", "put2"]
+    now += timedelta(minutes=1)
+    worker.recover()
+    queue = worker.Worker()
+    queue.step()
+    assert queue.step() > 0
+    assert db.get_job()["resume_at"] == (now + timedelta(hours=22)).isoformat()
+    now += timedelta(hours=22)
+    queue.step()
+    queue.step()
+    assert db.get_job()["state"] == "finished"
+    assert transfers.events == ["scan", "get2", "put2", "get10", "put10", "get99", "put99"]
 
 
 def test_migrate_existing_queue(transfers: Transfers) -> None:
@@ -198,7 +234,7 @@ def test_one_at_a_time_oldest_first_and_rescan(transfers: Transfers) -> None:
     assert db.status()["counters"] == dict(
         total=3, remaining=0, done=3, failed=0, scanned=3, available=0,
     )
-    assert not list(config.DOWNLOADS.rglob("*.mp4"))
+    assert len(list(config.DOWNLOADS.rglob("*.mp4"))) == 3
     assert db.list_videos("done", 1)["videos"][0]["youtube_id"] == "youtube-2"
     db.update_job(state="scanning", scan_complete=0)
     transfers.videos.append(item("200"))
@@ -272,6 +308,8 @@ def test_account_pauses(
         else:
             assert before <= until - timedelta(hours=hours) <= after
         assert queue.step() > 0
+        if error is youtube.YouTubeUploadLimit:
+            assert db.pop_setting("limit_until:UCtest") == job["resume_at"]
         db.update_job(resume_at=before.isoformat())
     run_to_end(queue)
     if stage.startswith("put"):
@@ -331,7 +369,7 @@ def test_restart_sends_same_session(transfers: Transfers, tmp_path: Path) -> Non
     run_to_end(worker.Worker())
     assert transfers.events[:2] == ["scan", "put2"]
     assert transfers.sessions == [SESSION, None, None]
-    assert not path.exists()
+    assert path.exists()
 
 
 @pytest.mark.parametrize("status", ["uploading", "downloading"])

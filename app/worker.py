@@ -4,6 +4,7 @@ import threading
 from contextlib import suppress
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from time import monotonic, time as timestamp
 from typing import BinaryIO
 from zoneinfo import ZoneInfo
 
@@ -63,6 +64,17 @@ def _pause(message: str, until: datetime | None = None) -> None:
                   resume_at=until.isoformat() if until else None)
 
 
+def _wait_for_slot(job: db.Row, downloaded: int | None = None) -> float:
+    now = datetime.now(UTC)
+    slot, message = db.next_upload(job, now)
+    if slot <= now:
+        return 0
+    if downloaded is not None:
+        db.update_video(downloaded, status="pending")
+    _pause(message, slot)
+    return min(60, (slot - now).total_seconds())
+
+
 def resume(job: db.Row) -> None:
     if job["scan_complete"]:
         db.update_job(state="running", message="", resume_at=None)
@@ -83,6 +95,44 @@ def _delay() -> float:
         return max(0.0, min(float(db.get_setting("delay_seconds", "10")), 86400))
     except ValueError:
         return 10
+
+
+def verify(video: db.Row) -> None:
+    """Only verify an existing upload. Never put it back into the upload queue."""
+    try:
+        state, note = youtube.publication(video["youtube_id"], video["channel_id"])
+    except youtube.YouTubeConnectionError as error:
+        state, note = "retrying", str(error)
+    except youtube.YouTubeError as error:
+        state, note = "review", str(error)
+    except Exception as error:
+        logging.error("تعذّر فحص النشر (%s)", type(error).__name__)
+        state, note = "review", "تعذّر فحص النشر. أعد الفحص لاحقًا."
+
+    delay = None
+    if state in ("processing", "missing", "retrying"):
+        if video["checks"] >= 9:
+            state, note = "review", note or "لم تكتمل المعالجة. أعد الفحص لاحقًا."
+        else:
+            delay = min(30 * 2 ** video["checks"], 600)
+    if state == "public" and video["file_path"]:
+        if video["publication"] != "confirming" or timestamp() < (video["checked_at"] or 0) + 120:
+            state, delay = "confirming", 120
+        else:
+            path = Path(video["file_path"])
+            expected = config.DOWNLOADS.resolve() / str(video["id"]) / f"{video['media_id']}.mp4"
+            if path.resolve() != expected or path.is_symlink():
+                state, note = "review", "مسار النسخة خارج مجلد الفيديو. لم يُحذف الملف."
+            else:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    state, note = "review", "الفيديو عام لكن تعذّر حذف النسخة المحلية."
+                else:
+                    db.clear_file(video["id"])
+                    with suppress(OSError):
+                        path.parent.rmdir()
+    db.save_check(video["id"], state, note, delay)
 
 
 class Worker:
@@ -141,7 +191,29 @@ class Worker:
                 except Exception:
                     logging.error("تعذّر حفظ حالة المهمة في قاعدة البيانات.")
                 delay = 5
-            self.wake.wait(delay)
+            # Keep checking after the transfer queue finishes, and preserve its spacing.
+            deadline = monotonic() + delay if delay is not None else None
+            while not self.wake.is_set() and not self._closing:
+                try:
+                    video = db.next_check()
+                    until_check = video["check_at"] - timestamp() if video else None
+                    if video and until_check <= 0:
+                        verify(video)
+                        if deadline is not None and monotonic() >= deadline:
+                            break
+                        continue
+                    waits = [until_check] if video else []
+                    if deadline is not None:
+                        waits.append(deadline - monotonic())
+                    if waits and min(waits) <= 0:
+                        break
+                    self.wake.wait(min(waits) if waits else None)
+                    if deadline is not None and monotonic() >= deadline:
+                        break
+                except Exception as error:
+                    logging.error("تعذّرت متابعة فحص النشر (%s)", type(error).__name__)
+                    self.wake.wait(5)
+                    break
 
     def step(self) -> float | None:
         """Perform at most one scan or video, then give the event loop a wait time."""
@@ -171,6 +243,9 @@ class Worker:
                         message = "لا توجد فيديوهات محدّدة أخرى. يمكنك اختيار المزيد من القائمة."
                     db.update_job(state="finished", message=message)
                     return None
+                wait = _wait_for_slot(job)
+                if wait:
+                    return wait
             self.cancel.clear()
             self.busy = True
 
@@ -190,8 +265,13 @@ class Worker:
             with self.control:
                 if video:
                     db.update_video(video["id"], status="pending")
+                now = datetime.now(UTC)
+                until = resume_time(error, now)
+                if isinstance(error, youtube.YouTubeUploadLimit) and until:
+                    db.set_setting("limit_until:" + job["channel_id"], until.isoformat())
+                    until, _ = db.next_upload(job, now)
                 if not self.cancel.is_set():
-                    _pause(str(error), resume_time(error, datetime.now(UTC)))
+                    _pause(str(error), until)
         except (instagram.InstagramError, youtube.YouTubeError, OSError) as error:
             with self.control:
                 self._failure(job, video, error)
@@ -238,6 +318,12 @@ class Worker:
             dest.mkdir(parents=True, exist_ok=True)
             path = instagram.download(video["shortcode"], video["media_id"], dest, self.cancel.is_set)
             db.update_video(video_id, file_path=str(path), status="uploading", progress=0)
+            # A long download may have crossed the end of the upload window.
+            with self.control:
+                if self.cancel.is_set():
+                    raise config.Stopped
+                if _wait_for_slot(job, video_id):
+                    return
         if self.cancel.is_set():
             raise config.Stopped
         body = youtube.build_metadata(video["caption"], video["username"],
@@ -250,12 +336,8 @@ class Worker:
         )
         # A confirmed upload wins a race with pause. Commit before removing the file.
         db.update_video(video_id, status="done", progress=100, youtube_id=youtube_id,
-                        resumable_uri=None, file_path=None)
+                        resumable_uri=None, publication="queued", check_at=0, uploaded_at=int(timestamp()))
         db.update_job(connection_failures=0)
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
-            if path.parent.parent == config.DOWNLOADS:
-                path.parent.rmdir()
 
     def _failure(self, job: db.Row, video: db.Row | None, error: Exception) -> None:
         if self.cancel.is_set():

@@ -2,9 +2,10 @@ import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import config
+from . import config, schedule
 
 Row = dict[str, Any]
 PAGE_SIZE = 50
@@ -80,8 +81,62 @@ def init_db() -> None:
     with connect(initialize=True) as conn:
         conn.executescript(SCHEMA)
     with connect(write=True) as conn:
-        if not any(row["name"] == "selected" for row in conn.execute("PRAGMA table_info(videos)")):
-            conn.execute("ALTER TABLE videos ADD COLUMN selected INTEGER NOT NULL DEFAULT 1")
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(videos)")}
+        for column, definition in {
+            "selected": "INTEGER NOT NULL DEFAULT 1",
+            "publication": "TEXT NOT NULL DEFAULT 'unchecked'",
+            "publication_note": "TEXT NOT NULL DEFAULT ''",
+            "check_at": "INTEGER",
+            "checks": "INTEGER NOT NULL DEFAULT 0",
+            "checked_at": "INTEGER",
+            "uploaded_at": "INTEGER",
+        }.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE videos ADD COLUMN {column} {definition}")
+        conn.execute("CREATE INDEX IF NOT EXISTS by_check ON videos(channel_id, check_at)")
+        if "uploaded_at" not in existing:
+            conn.execute("UPDATE videos SET uploaded_at = unixepoch(updated_at) WHERE status = 'done'")
+            # Preserve an upload limit reported by the previous version.
+            conn.execute("""INSERT OR IGNORE INTO settings
+                            SELECT 'limit_until:' || channel_id, resume_at FROM job
+                            WHERE resume_at IS NOT NULL AND message LIKE 'بلغت القناة الحد الأقصى%'""")
+        conn.execute("CREATE INDEX IF NOT EXISTS by_upload ON videos(channel_id, uploaded_at)")
+
+
+def request_check(video_id: int) -> bool:
+    with connect(write=True) as conn:
+        return bool(conn.execute(
+            f"""UPDATE videos SET check_at = 0, checks = 0, publication = 'queued',
+                    publication_note = '', checked_at = NULL
+                WHERE {SCOPE} AND id = ? AND status = 'done' AND youtube_id IS NOT NULL
+                AND channel_id = (SELECT value FROM settings WHERE key = 'channel_id')
+                AND (check_at IS NULL OR check_at > unixepoch()) AND publication != 'confirming'""",
+            (video_id,),
+        ).rowcount)
+
+
+def next_check() -> Row | None:
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT * FROM videos WHERE status = 'done' AND check_at IS NOT NULL
+               AND channel_id = (SELECT value FROM settings WHERE key = 'channel_id')
+               ORDER BY check_at, id LIMIT 1"""
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def save_check(video_id: int, state: str, note: str, delay: int | None) -> None:
+    with connect(write=True) as conn:
+        conn.execute(
+            """UPDATE videos SET publication = ?, publication_note = ?, checks = checks + 1,
+                      checked_at = unixepoch(), check_at = unixepoch() + ?
+               WHERE id = ? AND status = 'done'""", (state, note, delay, video_id),
+        )
+
+
+def clear_file(video_id: int) -> None:
+    with connect(write=True) as conn:
+        conn.execute("UPDATE videos SET file_path = NULL WHERE id = ? AND status = 'done'", (video_id,))
 
 
 def get_setting(key: str, default: str = "") -> str:
@@ -101,9 +156,28 @@ def pop_setting(key: str) -> str | None:
         return row[0] if row else None
 
 
+def _plan(conn: sqlite3.Connection) -> Row:
+    row = conn.execute("SELECT value FROM settings WHERE key = 'schedule'").fetchone()
+    return json.loads(row[0]) if row else schedule.DEFAULT.copy()
+
+
+def _recent(conn: sqlite3.Connection, channel_id: str, now: datetime) -> list[int]:
+    return [row[0] for row in conn.execute(
+        """SELECT uploaded_at FROM videos WHERE channel_id = ? AND uploaded_at > ?
+           ORDER BY uploaded_at DESC""", (channel_id, (now - timedelta(days=1)).timestamp()),
+    )]
+
+
+def next_upload(job: Row, now: datetime) -> tuple[datetime, str]:
+    channel = job["channel_id"]
+    with connect() as conn:
+        recent = _recent(conn, channel, now)
+    return schedule.next_upload(now, job["schedule"], recent, get_setting("limit_until:" + channel))
+
+
 def create_job(instagram_username: str, channel_id: str, channel_title: str,
                channel_url: str, source: str, privacy: str, made_for_kids: bool,
-               select_all: bool = True) -> None:
+               select_all: bool = True, plan: Row | None = None) -> None:
     with connect(write=True) as conn:
         conn.execute("DELETE FROM job")
         conn.execute(
@@ -115,6 +189,7 @@ def create_job(instagram_username: str, channel_id: str, channel_title: str,
         conn.executemany(
             "INSERT OR REPLACE INTO settings VALUES (?, ?)",
             [("made_for_kids", "true" if made_for_kids else "false"),
+             ("schedule", json.dumps(plan or schedule.DEFAULT)),
              ("select_all", "true" if select_all else "false")],
         )
         if not select_all:
@@ -127,7 +202,7 @@ def create_job(instagram_username: str, channel_id: str, channel_title: str,
 def get_job() -> Row | None:
     with connect() as conn:
         row = conn.execute("SELECT * FROM job").fetchone()
-        return dict(row) if row else None
+        return dict(row, schedule=_plan(conn)) if row else None
 
 
 def _update(table: str, row_id: int, fields: Row) -> None:
@@ -234,6 +309,15 @@ def status() -> Row:
         ).fetchone()
         public_job = dict(job) if job else None
         if public_job:
+            now = datetime.now(UTC)
+            midnight = now.astimezone(schedule.ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+            recent = _recent(conn, job["channel_id"], now)
+            public_job.update(schedule=_plan(conn), uploads_24h=len(recent),
+                              uploads_today=sum(t >= midnight.timestamp() for t in recent),
+                              server_time=now.isoformat())
+            public_job["published"] = conn.execute(
+                f"SELECT count(*) FROM videos WHERE {SCOPE} AND status = 'done' AND publication = 'public'"
+            ).fetchone()[0]
             settings = dict(conn.execute(
                 "SELECT key, value FROM settings WHERE key IN ('made_for_kids', 'select_all')"
             ))
@@ -258,12 +342,15 @@ def list_videos(status: str, page: int) -> Row:
         "uploading": "status = 'uploading'",
         "failed": "status = 'failed'",
         "done": "status = 'done'",
+        "review": "status = 'done' AND publication != 'public'",
     }[status]
     where = f"{SCOPE} AND {condition}"
     with connect() as conn:
         total = conn.execute(f"SELECT count(*) FROM videos WHERE {where}").fetchone()[0]
         videos = conn.execute(
-            f"""SELECT id, caption, shortcode, status, progress, taken_at, error, youtube_id
+            f"""SELECT id, caption, shortcode, status, progress, taken_at, error, youtube_id,
+                publication, publication_note, checked_at, check_at IS NOT NULL AS checking,
+                file_path IS NOT NULL AS retained
                 FROM videos WHERE {where} ORDER BY {ORDER} LIMIT ? OFFSET ?""",
             (PAGE_SIZE, (page - 1) * PAGE_SIZE),
         )
