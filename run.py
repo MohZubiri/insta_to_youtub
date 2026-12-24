@@ -12,7 +12,7 @@ class PrivateHandler(WSGIRequestHandler):
 
 if __name__ == "__main__":
     app = create_app()
-    print(f"افتح http://localhost:{config.PORT}/ في متصفحك.", flush=True)
+    print(f"افتح {config.browser_origin()}/ في متصفحك.", flush=True)
     try:
         app.run(host=config.HOST, port=config.PORT, threaded=True, debug=False,
                 use_reloader=False, request_handler=PrivateHandler)

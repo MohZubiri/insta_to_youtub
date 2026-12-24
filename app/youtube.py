@@ -103,9 +103,12 @@ def _flow(**kwargs: str) -> Flow:
         raise YouTubeAuthError("ارفع ملف إعدادات جوجل أولًا.") from None
 
     # Only the browser's loopback callback uses plain HTTP.
-    os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
+    if not config.PUBLIC_HOST:
+        os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
+    elif "web" not in client:
+        raise YouTubeAuthError("ارفع ملف عميل جوجل من نوع Web application لاستخدام الدومين.")
     return Flow.from_client_config(
-        client, scopes=SCOPES, redirect_uri=f"http://localhost:{config.PORT}/", **kwargs
+        client, scopes=SCOPES, redirect_uri=config.browser_origin() + "/", **kwargs
     )
 
 

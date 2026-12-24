@@ -136,12 +136,18 @@ def create_app(start_worker: bool = True) -> Flask:
     def check_origin() -> None:
         host = request.environ.get("HTTP_HOST", "").lower()
         suffix = "" if config.PORT == 80 else f":{config.PORT}"
-        if host not in (f"localhost{suffix}", f"127.0.0.1{suffix}"):
+        allowed = (config.PUBLIC_HOST,) if config.PUBLIC_HOST else (
+            f"localhost{suffix}", f"127.0.0.1{suffix}"
+        )
+        if host not in allowed:
             raise ApiError("عنوان الخادم غير مسموح به.", 403)
+        if config.PUBLIC_HOST and not request.headers.get("X-Remote-User"):
+            raise ApiError("يلزم تسجيل الدخول عبر Nginx.", 403)
         if request.method == "POST":
             origin = request.headers.get("Origin")
+            expected = config.browser_origin() if config.PUBLIC_HOST else f"http://{host}"
             if request.headers.get("X-Requested-With") != "i2y" or (
-                origin is not None and origin != f"http://{host}"
+                origin is not None and origin != expected
             ):
                 raise ApiError("طلب غير مسموح به.", 403)
 

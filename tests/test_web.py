@@ -99,6 +99,23 @@ def test_rejects_cross_origin(client: FlaskClient, headers: dict[str, str]) -> N
         assert client.post("/api/" + url, headers=headers).status_code == 403
 
 
+def test_https_proxy(client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = "youtube.rosakosha.com"
+    monkeypatch.setattr(config, "PUBLIC_HOST", host)
+    headers = {"Host": host, "X-Remote-User": "admin"}
+    assert client.get("/", headers={"Host": host}).status_code == 403
+    assert client.get("/", headers=headers).status_code == 200
+    assert client.get("/", headers={**headers, "Host": HOST}).status_code == 403
+    headers.update({"Origin": "https://" + host, "X-Requested-With": "i2y"})
+    for origin in ("http://" + host, "https://evil.invalid"):
+        assert client.post("/api/disconnect", headers={**headers, "Origin": origin}).status_code == 403
+    assert client.post("/api/disconnect", headers=headers).status_code == 200
+    config.CLIENT_SECRET_FILE.write_bytes(CLIENT.replace(b"installed", b"web"))
+    response = client.get("/oauth/start", headers=headers)
+    assert response.status_code == 302
+    assert parse_qs(urlsplit(response.location).query)["redirect_uri"] == ["https://" + host + "/"]
+
+
 def test_loopback_and_no_origin(client: FlaskClient) -> None:
     host = f"127.0.0.1:{config.PORT}"
     assert client.get("/", headers={"Host": host}).status_code == 200
