@@ -1,0 +1,18 @@
+[Unit]
+Description=Instagram to YouTube
+After=network.target
+
+[Service]
+User=i2y
+WorkingDirectory=/var/www/insta_to_youtub
+Environment=I2Y_PUBLIC_HOST=youtube.rosakosha.com
+Environment=I2Y_DATA_DIR=/var/www/insta_to_youtub/data
+ExecStart=/var/www/insta_to_youtub/.venv/bin/python -m gunicorn --workers 1 --threads 4 --bind 127.0.0.1:5000 "app.web:create_app()"
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
